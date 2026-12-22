@@ -1,0 +1,6 @@
+# Runtime signal logs written on the Pi
+data/
+# Local per-device tuning
+bands_override.json
+__pycache__/
+*.pyc

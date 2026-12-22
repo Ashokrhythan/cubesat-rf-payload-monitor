@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payload RF Monitor</title>
+<style>
+  :root { --bg:#0e1117; --panel:#161b24; --line:#283041; --text:#d8dee9; --dim:#8a93a6;
+          --accent:#4fb3ff; --ok:#3ecf8e; --warn:#f5b041; --bad:#ef5350; --floor:#f5b041; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:10px 16px;
+           border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:17px; margin:0 12px 0 0; }
+  .chip { padding:3px 10px; border-radius:12px; font-size:12px; border:1px solid var(--line); white-space:nowrap; }
+  .chip.ok { border-color:var(--ok); color:var(--ok); } .chip.bad { border-color:var(--bad); color:var(--bad); }
+  .chip.warn { border-color:var(--warn); color:var(--warn); }
+  main { padding:14px 16px; display:grid; gap:14px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .card .v { font-size:24px; font-weight:600; } .card .k { color:var(--dim); font-size:12px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
+  section h2 { font-size:15px; margin:0 0 8px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .sub { color:var(--dim); font-size:12px; font-weight:normal; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  @media (max-width:900px){ .grid2 { grid-template-columns:1fr; } }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:5px 7px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--dim); font-weight:500; position:sticky; top:0; background:var(--panel); }
+  tbody tr:hover { background:#1d2430; }
+  tr.sel { background:#1c2a3d; } tr.clickable { cursor:pointer; }
+  .scroll { max-height:340px; overflow:auto; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  .s-Strong { color:var(--ok); } .s-Medium { color:var(--accent); } .s-Weak { color:var(--dim); }
+  .bar { height:8px; background:var(--accent); border-radius:4px; display:inline-block; vertical-align:middle; }
+  .inactive { opacity:.45; }
+  canvas { width:100%; display:block; background:#0a0d12; border-radius:6px; }
+  #spec { height:260px; } #wf { height:150px; margin-top:6px; }
+  select, button, label { font:inherit; color:var(--text); }
+  select, button { background:#0f141c; border:1px solid var(--line); border-radius:6px; padding:3px 8px; }
+  button { cursor:pointer; } button.on { border-color:var(--accent); color:var(--accent); }
+  .err { color:var(--bad); font-size:12px; } .note { color:var(--dim); font-size:12px; margin-top:6px; }
+  .tags span { display:inline-block; margin:2px 6px 2px 0; padding:2px 8px; border-radius:10px; background:#1f2735; font-size:12px; }
+  #readout { font-size:12px; color:var(--dim); min-height:16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Payload RF Monitor</h1>
+  <span id="sdrChip" class="chip">SDR: …</span>
+  <span id="modeChip" class="chip">mode</span>
+  <span id="scanChip" class="chip">scanning …</span>
+  <span id="tempChip" class="chip">CPU …</span>
+  <span id="linkChip" class="chip">link …</span>
+</header>
+<main>
+  <div class="cards" id="cards"></div>
+  <div id="errBox" class="err"></div>
+
+  <section>
+    <h2>Bands <span class="sub">click a row to view its spectrum · Scan: </span>
+      <button id="focusAll" class="on">All bands</button>
+      <button id="focusOne">This band only</button>
+    </h2>
+    <div class="scroll"><table id="bandTable"><thead><tr>
+      <th>Band</th><th>Range (MHz)</th><th class="num">Bin kHz</th><th class="num">Gain dB</th>
+      <th class="num">Noise floor dB</th><th class="num">Spread dB</th><th class="num">Occupied %</th>
+      <th class="num">Signals</th><th class="num">Sweeps</th><th>Last scan</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2 id="specTitle">Spectrum</h2>
+    <canvas id="spec"></canvas>
+    <div id="readout"></div>
+    <canvas id="wf"></canvas>
+    <div class="note" id="bandNote"></div>
+  </section>
+
+  <div class="grid2">
+    <section>
+      <h2>FM broadcast stations <span class="sub" id="fmSub"></span></h2>
+      <div class="scroll"><table id="fmTable"><thead><tr>
+        <th>MHz</th><th class="num">SNR dB</th><th></th><th class="num">Width kHz</th><th>Category</th>
+      </tr></thead><tbody></tbody></table></div>
+    </section>
+    <section>
+      <h2>Signal categories <span class="sub">active signals, all bands</span></h2>
+      <div><b class="sub">By emission</b><div class="tags" id="byEmission"></div></div>
+      <div style="margin-top:8px"><b class="sub">By service</b><div class="tags" id="byService"></div></div>
+      <div style="margin-top:8px"><b class="sub">By behaviour</b><div class="tags" id="byTemporal"></div></div>
+    </section>
+  </div>
+
+  <section>
+    <h2>Detected signals
+      <select id="fBand"><option value="">all bands</option></select>
+      <select id="fStrength"><option value="">any strength</option><option>Strong</option><option>Medium</option><option>Weak</option></select>
+      <label class="sub"><input type="checkbox" id="fActive" checked> active only</label>
+      <label class="sub"><input type="checkbox" id="fSpur"> hide likely spurs</label>
+      <a class="sub" href="/api/signals.csv" download="signals.csv" style="color:var(--accent)">download CSV</a>
+    </h2>
+    <div class="scroll" style="max-height:420px"><table id="sigTable"><thead><tr>
+      <th>Band</th><th class="num">MHz</th><th class="num">Width kHz</th><th class="num">SNR dB</th>
+      <th>Strength</th><th>Emission</th><th>Likely service</th><th>Behaviour</th><th class="num">Duty %</th><th>Last seen</th>
+    </tr></thead><tbody></tbody></table></div>
+    <div class="note">Levels are relative dB, not calibrated dBm. "Likely service" comes from the band plan, not from decoding. Bin width limits how narrow a signal can be measured.</div>
+  </section>
+
+  <div class="grid2">
+    <section>
+      <h2>Bluetooth LE devices <span class="sub">Pi onboard radio</span></h2>
+      <div id="bleErr" class="err"></div>
+      <div class="scroll"><table id="bleTable"><thead><tr><th>Name</th><th>Address</th><th class="num">RSSI dBm</th></tr></thead><tbody></tbody></table></div>
+    </section>
+    <section>
+      <h2>Wi-Fi networks <span class="sub">Pi onboard radio</span></h2>
+      <div id="wifiErr" class="err"></div>
+      <div class="scroll"><table id="wifiTable"><thead><tr><th>SSID</th><th>Ch</th><th>Band</th><th class="num">Signal %</th><th>Security</th></tr></thead><tbody></tbody></table></div>
+    </section>
+  </div>
+  <div class="note">The RTL-SDR covers 0.5–1766 MHz, so 2.4 GHz Wi-Fi and Bluetooth come from the Pi's own Wi-Fi/BT chip, not the SDR.</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (v, d=1) => v == null ? "–" : Number(v).toFixed(d);
+const ago = t => { if (!t) return "–"; const s = Math.round(Date.now()/1000 - t);
+  return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s/60) + " min ago" : Math.round(s/3600) + " h ago"; };
+const dur = s => s == null ? "–" : s < 3600 ? Math.round(s/60) + " min" : (s/3600).toFixed(1) + " h";
+
+let state = null, selected = "fm", band = null, lastOk = 0;
+
+async function getJSON(url) { const r = await fetch(url, {cache:"no-store"}); if (!r.ok) throw new Error(r.status); return r.json(); }
+
+async function pollState() {
+  try { state = await getJSON("/api/state"); lastOk = Date.now(); renderState(); }
+  catch (e) { /* link status shown by timer */ }
+}
+async function pollBand() {
+  try { band = await getJSON("/api/band?id=" + encodeURIComponent(selected)); drawSpectrum(); drawWaterfall(); }
+  catch (e) {}
+}
+
+function chip(el, text, cls) { el.textContent = text; el.className = "chip " + (cls || ""); }
+
+function renderState() {
+  const s = state, sdr = s.sdr, h = s.health || {};
+  chip($("sdrChip"), sdr.last_error ? "SDR: fault" : sdr.last_ok ? "SDR: OK" : "SDR: starting",
+       sdr.last_error ? "bad" : sdr.last_ok ? "ok" : "warn");
+  $("sdrChip").title = (sdr.usb || "") + "\n" + (sdr.tuner || "");
+  chip($("modeChip"), sdr.mode === "simulate" ? "SIMULATED DATA" : "live", sdr.mode === "simulate" ? "warn" : "ok");
+  const cur = s.bands.find(b => b.id === s.current_band);
+  chip($("scanChip"), (s.focus ? "focus: " : "scanning: ") + (cur ? cur.name : "–") + " · cycle " + s.cycle);
+  const t = h.cpu_temp_c, th = h.throttled;
+  chip($("tempChip"), "CPU " + (t == null ? "–" : t + " °C") + (th && th.throttled_now ? " THROTTLED" : "") +
+       (th && th.under_voltage_now ? " LOW V" : ""),
+       t == null ? "" : (t > 80 || (th && (th.throttled_now || th.under_voltage_now))) ? "bad" : t > 70 ? "warn" : "ok");
+  $("errBox").textContent = sdr.last_error || "";
+
+  const active = s.signals.filter(x => x.active);
+  const cards = [
+    ["Active signals", active.length],
+    ["FM stations", s.fm.stations.length],
+    ["Bands scanned", s.bands.filter(b => b.sweeps > 0).length + " / " + s.bands.length],
+    ["BLE devices", s.ble.devices.length],
+    ["Wi-Fi networks", s.wifi.networks.length],
+    ["Uptime", dur(h.uptime_s)],
+    ["Disk free", h.disk_free_mb == null ? "–" : (h.disk_free_mb / 1024).toFixed(1) + " GB"],
+  ];
+  $("cards").innerHTML = cards.map(([k, v]) => `<div class="card"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`).join("");
+
+  $("bandTable").tBodies[0].innerHTML = s.bands.map(b => `
+    <tr class="clickable ${b.id === selected ? "sel" : ""}" data-id="${esc(b.id)}" title="${esc(b.note)}">
+      <td>${esc(b.name)}${b.error ? ' <span class="err">⚠</span>' : ""}${b.id === s.current_band ? " ⟳" : ""}</td>
+      <td>${fmt(b.start_mhz)}–${fmt(b.stop_mhz)}</td><td class="num">${fmt(b.bin_khz)}</td><td class="num">${fmt(b.gain_db)}</td>
+      <td class="num">${fmt(b.floor_db)}</td><td class="num">${fmt(b.noise_spread_db, 2)}</td><td class="num">${fmt(b.occupancy_pct)}</td>
+      <td class="num">${b.n_signals}</td><td class="num">${b.sweeps}</td><td>${ago(b.last_scan)}</td></tr>`).join("");
+  for (const tr of $("bandTable").tBodies[0].rows) tr.onclick = () => selectBand(tr.dataset.id);
+
+  const fBand = $("fBand");
+  if (fBand.options.length === 1) s.bands.forEach(b => fBand.add(new Option(b.name, b.id)));
+  $("focusAll").classList.toggle("on", !s.focus);
+  $("focusOne").classList.toggle("on", !!s.focus);
+
+  // FM
+  $("fmSub").textContent = s.fm.floor_db == null ? "" : `channel noise floor ${fmt(s.fm.floor_db)} dB · ${ago(s.fm.last_scan)}`;
+  const maxSnr = Math.max(40, ...s.fm.stations.map(x => x.snr_db));
+  $("fmTable").tBodies[0].innerHTML = s.fm.stations.map(x => `<tr>
+      <td><b>${fmt(x.freq_mhz)}</b></td><td class="num">${fmt(x.snr_db)}</td>
+      <td><span class="bar" style="width:${Math.max(2, 120 * x.snr_db / maxSnr)}px"></span></td>
+      <td class="num">${x.width_khz}</td><td class="s-${esc(x.category)}">${esc(x.category)}</td></tr>`).join("")
+    || `<tr><td colspan="5" class="sub">No FM scan yet</td></tr>`;
+
+  // categories
+  const count = key => { const m = {}; active.forEach(x => m[x[key]] = (m[x[key]] || 0) + 1);
+    return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span>${esc(k)}: <b>${v}</b></span>`).join("") || '<span>none</span>'; };
+  $("byEmission").innerHTML = count("emission");
+  $("byService").innerHTML = count("service");
+  $("byTemporal").innerHTML = count("temporal");
+
+  renderSignals();
+
+  // wireless
+  $("bleErr").textContent = s.ble.error || "";
+  $("bleTable").tBodies[0].innerHTML = s.ble.devices.map(d => `<tr><td>${esc(d.name || "(no name)")}</td>
+      <td>${esc(d.mac)}</td><td class="num">${d.rssi ?? "–"}</td></tr>`).join("");
+  $("wifiErr").textContent = s.wifi.error || "";
+  $("wifiTable").tBodies[0].innerHTML = s.wifi.networks.map(n => `<tr><td>${esc(n.ssid)}${n.connected ? " ✓" : ""}</td>
+      <td>${esc(n.channel)}</td><td>${esc(n.band)}</td><td class="num">${n.signal_pct ?? "–"}</td><td>${esc(n.security)}</td></tr>`).join("");
+}
+
+function renderSignals() {
+  if (!state) return;
+  const fb = $("fBand").value, fs = $("fStrength").value, onlyActive = $("fActive").checked, noSpur = $("fSpur").checked;
+  const names = Object.fromEntries(state.bands.map(b => [b.id, b.name]));
+  const rows = state.signals.filter(x => (!fb || x.band === fb) && (!fs || x.strength === fs) &&
+                                        (!onlyActive || x.active) && (!noSpur || !x.spur));
+  $("sigTable").tBodies[0].innerHTML = rows.map(x => `<tr class="${x.active ? "" : "inactive"}">
+      <td>${esc(names[x.band] || x.band)}</td><td class="num"><b>${fmt(x.freq_mhz, 3)}</b></td>
+      <td class="num">${fmt(x.width_khz)}</td><td class="num">${fmt(x.snr_db)}</td>
+      <td class="s-${esc(x.strength)}">${esc(x.strength)}</td>
+      <td>${esc(x.emission)}${x.spur ? ' <span class="sub">(likely SDR spur)</span>' : ""}</td>
+      <td>${esc(x.service)}</td><td>${esc(x.temporal)}</td><td class="num">${x.duty_pct}</td><td>${ago(x.last_seen)}</td></tr>`).join("")
+    || `<tr><td colspan="10" class="sub">No signals match</td></tr>`;
+}
+
+function selectBand(id) { selected = id; band = null; renderState(); pollBand(); }
+
+// ---------- canvas drawing
+function setupCanvas(c) {
+  const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) {
+    c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  }
+  const ctx = c.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [ctx, r.width, r.height];
+}
+
+function niceStep(span, target) {
+  const raw = span / target, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  return [1, 2, 5, 10].map(m => m * p).find(s => s >= raw);
+}
+
+let geom = null;
+function drawSpectrum() {
+  const c = $("spec"), [ctx, W, H] = setupCanvas(c);
+  ctx.clearRect(0, 0, W, H);
+  const sum = band && band.summary;
+  $("specTitle").innerHTML = sum ? `${esc(sum.name)} <span class="sub">${fmt(sum.start_mhz)}–${fmt(sum.stop_mhz)} MHz · floor ${fmt(sum.floor_db)} dB · threshold +${fmt(sum.threshold_db)} dB · ${ago(sum.last_scan)}</span>` : "Spectrum";
+  $("bandNote").textContent = sum ? sum.note + (sum.error ? " · Error: " + sum.error : "") : "";
+  if (!band || !band.display) { ctx.fillStyle = "#8a93a6"; ctx.fillText("Waiting for first sweep of this band…", 20, 30); geom = null; return; }
+  const d = band.display, L = d.levels, F = d.floor, n = L.length;
+  const pad = {l: 44, r: 10, t: 10, b: 22}, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const lo = Math.floor(Math.min(...F) - 6), hi = Math.ceil(Math.max(...L) + 4);
+  const x = i => pad.l + pw * i / (n - 1), y = v => pad.t + ph * (1 - (v - lo) / (hi - lo));
+  const f0 = d.start_hz / 1e6, f1 = d.stop_hz / 1e6, xf = f => pad.l + pw * (f - f0) / (f1 - f0);
+  geom = {pad, pw, f0, f1, L, n};
+
+  ctx.font = "11px system-ui"; ctx.strokeStyle = "#222a38"; ctx.fillStyle = "#8a93a6"; ctx.lineWidth = 1;
+  const ys = niceStep(hi - lo, 6);
+  for (let v = Math.ceil(lo / ys) * ys; v <= hi; v += ys) {
+    ctx.beginPath(); ctx.moveTo(pad.l, y(v)); ctx.lineTo(W - pad.r, y(v)); ctx.stroke(); ctx.fillText(v.toFixed(0), 6, y(v) + 4);
+  }
+  const xs = niceStep(f1 - f0, 8);
+  for (let f = Math.ceil(f0 / xs) * xs; f <= f1; f += xs) {
+    ctx.beginPath(); ctx.moveTo(xf(f), pad.t); ctx.lineTo(xf(f), H - pad.b); ctx.stroke();
+    ctx.fillText(+f.toFixed(3) + "", xf(f) - 12, H - 6);
+  }
+  // signal spans
+  for (const sg of band.signals) {
+    const a = xf((sg.freq_hz - sg.width_hz / 2) / 1e6), b = xf((sg.freq_hz + sg.width_hz / 2) / 1e6);
+    ctx.fillStyle = sg.strength === "Strong" ? "rgba(62,207,142,.18)" : sg.strength === "Medium" ? "rgba(79,179,255,.16)" : "rgba(138,147,166,.14)";
+    ctx.fillRect(a, pad.t, Math.max(2, b - a), ph);
+  }
+  // threshold + floor
+  const thr = (sum.threshold_db || 0);
+  ctx.setLineDash([4, 4]); ctx.strokeStyle = "rgba(239,83,80,.7)"; ctx.beginPath();
+  F.forEach((v, i) => i ? ctx.lineTo(x(i), y(v + thr)) : ctx.moveTo(x(i), y(v + thr))); ctx.stroke();
+  ctx.strokeStyle = "#f5b041"; ctx.beginPath();
+  F.forEach((v, i) => i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v))); ctx.stroke(); ctx.setLineDash([]);
+  // trace
+  ctx.strokeStyle = "#4fb3ff"; ctx.lineWidth = 1.2; ctx.beginPath();
+  L.forEach((v, i) => i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v))); ctx.stroke();
+  ctx.fillStyle = "#f5b041"; ctx.fillText("— noise floor", W - 190, pad.t + 12);
+  ctx.fillStyle = "#ef5350"; ctx.fillText("--- detect threshold", W - 110, pad.t + 12);
+}
+
+$("spec").addEventListener("mousemove", e => {
+  if (!geom) return;
+  const r = e.target.getBoundingClientRect(), px = e.clientX - r.left;
+  const fr = (px - geom.pad.l) / geom.pw; if (fr < 0 || fr > 1) { $("readout").textContent = ""; return; }
+  const i = Math.round(fr * (geom.n - 1));
+  $("readout").textContent = `${(geom.f0 + fr * (geom.f1 - geom.f0)).toFixed(3)} MHz · ${geom.L[i].toFixed(1)} dB`;
+});
+
+const CMAP = [[13,8,135],[84,2,163],[139,10,165],[185,50,137],[219,92,104],[244,136,73],[254,188,43],[240,249,33]];
+function color(t) {
+  t = Math.min(1, Math.max(0, t)) * (CMAP.length - 1); const i = Math.floor(t), f = t - i;
+  const a = CMAP[i], b = CMAP[Math.min(i + 1, CMAP.length - 1)];
+  return a.map((v, k) => Math.round(v + (b[k] - v) * f));
+}
+function drawWaterfall() {
+  const c = $("wf"), [ctx, W, H] = setupCanvas(c);
+  ctx.clearRect(0, 0, W, H);
+  if (!band || !band.waterfall.length) return;
+  const rows = band.waterfall, cols = rows[0].length, floor = band.summary.floor_db ?? -50;
+  const img = ctx.createImageData(cols, rows.length);
+  rows.forEach((row, r) => row.forEach((v, k) => {
+    const [R, G, B] = color((v - floor + 3) / 40), o = (r * cols + k) * 4;
+    img.data[o] = R; img.data[o + 1] = G; img.data[o + 2] = B; img.data[o + 3] = 255;
+  }));
+  const off = document.createElement("canvas"); off.width = cols; off.height = rows.length;
+  off.getContext("2d").putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  const rowH = Math.max(2, H / 60);
+  ctx.drawImage(off, 44, 0, W - 54, Math.min(H, rows.length * rowH));
+  ctx.fillStyle = "#8a93a6"; ctx.font = "11px system-ui"; ctx.fillText("newest", 2, 12); ctx.fillText("sweeps", 2, 26);
+}
+
+$("focusAll").onclick = () => fetch("/api/focus?band=all", {method: "POST"}).then(pollState);
+$("focusOne").onclick = () => fetch("/api/focus?band=" + encodeURIComponent(selected), {method: "POST"}).then(pollState);
+["fBand", "fStrength", "fActive", "fSpur"].forEach(id => $(id).onchange = renderSignals);
+window.addEventListener("resize", () => { drawSpectrum(); drawWaterfall(); });
+
+setInterval(() => {
+  const age = (Date.now() - lastOk) / 1000;
+  chip($("linkChip"), lastOk ? (age < 8 ? "downlink OK" : `downlink lost ${Math.round(age)} s`) : "connecting…",
+       !lastOk ? "warn" : age < 8 ? "ok" : "bad");
+}, 1000);
+pollState(); pollBand();
+setInterval(pollState, 3000);
+setInterval(pollBand, 3000);
+</script>
+</body>
+</html>
